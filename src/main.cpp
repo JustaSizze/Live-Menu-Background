@@ -405,7 +405,7 @@ class $modify(LiveBgMenuLayer, MenuLayer) {
             );
             bgBtn->setID("live-menu-bg-settings-btn"_spr);
             auto cornerMenu = CCMenu::create();
-            cornerMenu->setPosition({ winSize.width - 28.f, winSize.height - 28.f });
+            cornerMenu->setPosition({ winSize.width - 19.f, winSize.height - 19.f });
             cornerMenu->setZOrder(100);
             cornerMenu->setID("live-menu-bg-corner-menu"_spr);
             cornerMenu->addChild(bgBtn);
