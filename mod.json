@@ -5,7 +5,7 @@
            },
     "id":  "justasizze.live-menu-background",
     "name":  "Live Menu Background",
-    "version":  "v1.0.1",
+    "version":  "v1.0.2",
     "developer":  "JustaSizze",
     "description":  "Set custom animated videos or images as your Geometry Dash main menu background.",
     "resources":  {
@@ -23,9 +23,8 @@
                                        "type":  "string",
                                        "name":  "Background Preset",
                                        "description":  "Choose a built-in drop video or select Custom File to use your own.",
-                                       "default":  "Nullscapes",
+                                       "default":  "KOCMOC UNLEASHED",
                                        "one-of":  [
-                                                      "Nullscapes",
                                                       "KOCMOC UNLEASHED",
                                                       "GRIEF",
                                                       "Custom File"
@@ -52,5 +51,9 @@
                  },
     "links":  {
                   "source":  "https://github.com"
-              }
+              },
+    "tags":  [
+                 "customization",
+                 "interface"
+             ]
 }
