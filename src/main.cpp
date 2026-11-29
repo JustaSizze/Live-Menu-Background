@@ -1,5 +1,14 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CreatorLayer.hpp>
+#include <Geode/modify/LevelSearchLayer.hpp>
+#include <Geode/modify/LevelBrowserLayer.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
+#include <Geode/modify/GJGarageLayer.hpp>
+#include <Geode/modify/GauntletSelectLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 
 #include <windows.h>
@@ -73,6 +82,8 @@ public:
     std::thread m_decodeThread;
     std::atomic<bool> m_running{ false };
     std::atomic<bool> m_hasNewFrame{ false };
+    std::atomic<bool> m_paused{ false };
+    std::atomic<bool> m_restartRequested{ false };
     bool m_mfInitialized = false;
 
     static MenuVideoPlayer* create(std::wstring const& widePath) {
@@ -201,6 +212,20 @@ public:
             auto step = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(m_frameInterval));
 
             while (m_running) {
+                if (m_paused) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    nextTick = clock::now();
+                    continue;
+                }
+                if (m_restartRequested.exchange(false) && m_reader) {
+                    PROPVARIANT varPos;
+                    PropVariantInit(&varPos);
+                    varPos.vt = VT_I8;
+                    varPos.hVal.QuadPart = 0;
+                    m_reader->SetCurrentPosition(GUID_NULL, varPos);
+                    PropVariantClear(&varPos);
+                    nextTick = clock::now();
+                }
                 nextTick += step;
                 if (!m_hasNewFrame) {
                     if (decodeOneFrame(m_backBuffer)) {
@@ -289,6 +314,19 @@ public:
     }
 
     void update(float dt) override {
+        if (!m_paused && !this->getParent()) {
+            if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+                for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
+                    if (auto* layer = typeinfo_cast<CCLayer*>(child)) {
+                        if (!typeinfo_cast<PlayLayer*>(layer) && !typeinfo_cast<LevelEditorLayer*>(layer)) {
+                            this->setZOrder(-10);
+                            layer->addChild(this);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if (m_hasNewFrame && m_texture && m_frameMutex.try_lock()) {
             glBindTexture(GL_TEXTURE_2D, m_texture->getName());
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m_width, m_height, GL_RGBA, GL_UNSIGNED_BYTE, m_frontBuffer.data());
@@ -325,11 +363,41 @@ static asp::fs::Path resolveSelectedBackgroundPath() {
     }
     return {};
 }
-static void applyMenuBackground(CCLayer* targetLayer) {
+static MenuVideoPlayer* g_sharedPlayer = nullptr;
+static std::string g_sharedVideoPath;
+static bool g_restartAfterGameplay = false;
+
+static bool isSubmenusEnabled() {
+    if (auto s = Mod::get()->getSetting("play-in-submenus")) {
+        if (auto bs = geode::cast::typeinfo_cast<BoolSettingV3*>(s.get())) {
+            return bs->getValue();
+        }
+    }
+    return true;
+}
+
+static void hideDefaultLayerBg(CCLayer* layer) {
+    if (!layer) return;
+    for (auto* child : CCArrayExt<CCNode*>(layer->getChildren())) {
+        auto id = child->getID();
+        if (id == "live-menu-bg-video"_spr || id == "live-menu-bg-sprite"_spr || id == "live-menu-dim-layer"_spr) continue;
+        if (id == "main-menu-bg" || id == "background" || id == "bg") {
+            child->setVisible(false);
+            continue;
+        }
+        if (auto* spr = typeinfo_cast<CCSprite*>(child)) {
+            if (spr->getZOrder() < 0) {
+                spr->setVisible(false);
+            }
+        }
+    }
+}
+
+static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) {
     if (!targetLayer) return;
-    if (auto oldVideo = targetLayer->getChildByID("live-menu-bg-video"_spr)) oldVideo->removeFromParent();
     if (auto oldSprite = targetLayer->getChildByID("live-menu-bg-sprite"_spr)) oldSprite->removeFromParent();
     if (auto oldDim = targetLayer->getChildByID("live-menu-dim-layer"_spr)) oldDim->removeFromParent();
+
     asp::fs::Path filePath = resolveSelectedBackgroundPath();
     int dimPercent = 25;
     if (auto dimSet = Mod::get()->getSetting("dim-opacity")) {
@@ -337,16 +405,45 @@ static void applyMenuBackground(CCLayer* targetLayer) {
             dimPercent = (int)intSet->getValue();
         }
     }
+
     if (!filePath.empty() && filePath.exists()) {
         std::string pathStr = filePath.string();
         if (isVideoFile(pathStr)) {
-            if (auto videoNode = MenuVideoPlayer::create(utf8ToWide(pathStr))) {
-                videoNode->setZOrder(-10);
-                videoNode->setID("live-menu-bg-video"_spr);
-                targetLayer->addChild(videoNode);
+            if (forceReload || !g_sharedPlayer || g_sharedVideoPath != pathStr) {
+                if (g_sharedPlayer) {
+                    g_sharedPlayer->removeFromParent();
+                    g_sharedPlayer->release();
+                    g_sharedPlayer = nullptr;
+                }
+                g_sharedVideoPath = pathStr;
+                if (auto videoNode = MenuVideoPlayer::create(utf8ToWide(pathStr))) {
+                    videoNode->retain();
+                    g_sharedPlayer = videoNode;
+                }
+            }
+            if (g_sharedPlayer) {
+                g_sharedPlayer->m_paused = false;
+                if (g_restartAfterGameplay) {
+                    g_restartAfterGameplay = false;
+                    g_sharedPlayer->m_restartRequested = true;
+                }
+                if (g_sharedPlayer->getParent() != targetLayer) {
+                    g_sharedPlayer->removeFromParentAndCleanup(false);
+                    g_sharedPlayer->setZOrder(-10);
+                    g_sharedPlayer->setID("live-menu-bg-video"_spr);
+                    targetLayer->addChild(g_sharedPlayer);
+                    g_sharedPlayer->onEnter();
+                    g_sharedPlayer->scheduleUpdate();
+                }
             }
         }
         else {
+            if (g_sharedPlayer) {
+                g_sharedPlayer->removeFromParent();
+                g_sharedPlayer->release();
+                g_sharedPlayer = nullptr;
+                g_sharedVideoPath.clear();
+            }
             auto bytesRes = file::readBinary(filePath);
             if (bytesRes.isOk()) {
                 auto& bytes = bytesRes.unwrap();
@@ -379,11 +476,18 @@ static void applyMenuBackground(CCLayer* targetLayer) {
         }
     }
 }
+
+static void onEnterGameplayScene() {
+    if (g_sharedPlayer) {
+        g_sharedPlayer->m_paused = true;
+        g_sharedPlayer->removeFromParentAndCleanup(false);
+    }
+    g_restartAfterGameplay = true;
+}
+
 class $modify(LiveBgMenuLayer, MenuLayer) {
     bool init() {
-        if (!MenuLayer::init()) {
-            return false;
-        }
+        if (!MenuLayer::init()) return false;
         if (auto menuGameLayer = this->getChildByType(0)) {
             menuGameLayer->setVisible(false);
             menuGameLayer->unscheduleUpdate();
@@ -413,14 +517,66 @@ class $modify(LiveBgMenuLayer, MenuLayer) {
         }
         return true;
     }
+    void onEnter() {
+        MenuLayer::onEnter();
+        applyMenuBackground(this);
+    }
     void onOpenBgSettings(CCObject*) {
         geode::openSettingsPopup(Mod::get(), false);
     }
 };
-$execute{
-geode::listenForAllSettingChanges([](std::string_view key, std::shared_ptr<geode::SettingV3>) {
-if (auto menuLayer = static_cast<MenuLayer*>(CCScene::get()->getChildByType<MenuLayer>(0))) {
-applyMenuBackground(menuLayer);
-}
-});
+
+class $modify(LiveBgDirector, CCDirector) {
+    void willSwitchToScene(CCScene* scene) {
+        CCDirector::willSwitchToScene(scene);
+        if (!scene) return;
+
+        CCScene* targetScene = scene;
+        if (auto* trans = typeinfo_cast<CCTransitionScene*>(scene)) {
+            if (auto* inScene = trans->m_pInScene) {
+                targetScene = inScene;
+            }
+        }
+
+        if (targetScene->getChildByType<PlayLayer>(0) || targetScene->getChildByType<LevelEditorLayer>(0)) {
+            onEnterGameplayScene();
+            return;
+        }
+
+        if (auto* mainMenu = targetScene->getChildByType<MenuLayer>(0)) {
+            applyMenuBackground(mainMenu);
+            return;
+        }
+
+        if (isSubmenusEnabled()) {
+            if (auto* layer = targetScene->getChildByType<CCLayer>(0)) {
+                hideDefaultLayerBg(layer);
+                applyMenuBackground(layer);
+            }
+        }
+    }
+};
+
+class $modify(PlayLayer) {
+    bool init(GJGameLevel* level, bool useReplay) {
+        onEnterGameplayScene();
+        return PlayLayer::init(level, useReplay);
+    }
+};
+
+class $modify(LevelEditorLayer) {
+    bool init(GJGameLevel* level, bool noUI) {
+        onEnterGameplayScene();
+        return LevelEditorLayer::init(level, noUI);
+    }
+};
+
+$execute {
+    geode::listenForAllSettingChanges([](std::string_view key, std::shared_ptr<geode::SettingV3>) {
+        if (auto scene = CCScene::get()) {
+            if (auto menuLayer = scene->getChildByType<MenuLayer>(0)) {
+                applyMenuBackground(menuLayer, true);
+            }
+        }
+    });
 }

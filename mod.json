@@ -5,7 +5,7 @@
            },
     "id":  "justasizze.live-menu-background",
     "name":  "Live Menu Background",
-    "version":  "v1.0.2",
+    "version":  "v1.2.0",
     "developer":  "JustaSizze",
     "description":  "Set custom animated videos or images as your Geometry Dash main menu background.",
     "resources":  {
@@ -47,7 +47,13 @@
                                                          "slider":  true,
                                                          "input":  true
                                                      }
-                                     }
+                                     },
+                     "play-in-submenus":  {
+                                              "type":  "bool",
+                                              "name":  "Play in Submenus",
+                                              "description":  "Keep the background playing continuously across Creator, Search, Level Info, and Garage menus (pauses in levels and restarts from 0:00 when exiting).",
+                                              "default":  true
+                                          }
                  },
     "links":  {
                   "source":  "https://github.com"
