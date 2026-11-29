@@ -5,7 +5,7 @@
            },
     "id":  "justasizze.live-menu-background",
     "name":  "Live Menu Background",
-    "version":  "v1.1.0",
+    "version":  "v1.2.0",
     "developer":  "JustaSizze",
     "description":  "Set custom animated videos or images as your Geometry Dash main menu background.",
     "resources":  {
@@ -25,6 +25,7 @@
                                        "description":  "Choose a built-in drop video or select Custom File to use your own.",
                                        "default":  "KOCMOC UNLEASHED",
                                        "one-of":  [
+                                                      "Default GD",
                                                       "KOCMOC UNLEASHED",
                                                       "GRIEF",
                                                       "Custom File"
@@ -53,7 +54,117 @@
                                               "name":  "Play in Submenus",
                                               "description":  "Keep the background playing continuously across Creator, Search, Level Info, and Garage menus (pauses in levels and restarts from 0:00 when exiting).",
                                               "default":  true
-                                          }
+                                          },
+                     "level-thumbnails-compat":  {
+                                                     "type":  "bool",
+                                                     "name":  "Level Thumbnails Compatibility",
+                                                     "description":  "If Level Thumbnails is installed, show its background on level pages while keeping our video running silently in sync.",
+                                                     "default":  true
+                                                 },
+                     "menu-custom-file":  {
+                                              "type":  "file",
+                                              "name":  "Override: Main Menu",
+                                              "description":  "Optional custom video or image specifically for the Main Menu. Leave empty to use the main background.",
+                                              "default":  "",
+                                              "control":  {
+                                                              "filters":  [
+                                                                              {
+                                                                                  "description":  "Videos and Images",
+                                                                                  "files":  [
+                                                                                                "*.mp4",
+                                                                                                "*.mov",
+                                                                                                "*.mkv",
+                                                                                                "*.avi",
+                                                                                                "*.wmv",
+                                                                                                "*.webm",
+                                                                                                "*.png",
+                                                                                                "*.jpg",
+                                                                                                "*.jpeg",
+                                                                                                "*.webp",
+                                                                                                "*.bmp"
+                                                                                            ]
+                                                                              }
+                                                                          ]
+                                                          }
+                                          },
+                     "creator-custom-file":  {
+                                                 "type":  "file",
+                                                 "name":  "Override: Creator / Play Menu",
+                                                 "description":  "Optional custom video or image specifically for the Creator / Play submenu.",
+                                                 "default":  "",
+                                                 "control":  {
+                                                                 "filters":  [
+                                                                                 {
+                                                                                     "description":  "Videos and Images",
+                                                                                     "files":  [
+                                                                                                   "*.mp4",
+                                                                                                   "*.mov",
+                                                                                                   "*.mkv",
+                                                                                                   "*.avi",
+                                                                                                   "*.wmv",
+                                                                                                   "*.webm",
+                                                                                                   "*.png",
+                                                                                                   "*.jpg",
+                                                                                                   "*.jpeg",
+                                                                                                   "*.webp",
+                                                                                                   "*.bmp"
+                                                                                               ]
+                                                                                 }
+                                                                             ]
+                                                             }
+                                             },
+                     "search-custom-file":  {
+                                                "type":  "file",
+                                                "name":  "Override: Search \u0026 Levels",
+                                                "description":  "Optional custom video or image for Search, Level Browser, and Level Info screens.",
+                                                "default":  "",
+                                                "control":  {
+                                                                "filters":  [
+                                                                                {
+                                                                                    "description":  "Videos and Images",
+                                                                                    "files":  [
+                                                                                                  "*.mp4",
+                                                                                                  "*.mov",
+                                                                                                  "*.mkv",
+                                                                                                  "*.avi",
+                                                                                                  "*.wmv",
+                                                                                                  "*.webm",
+                                                                                                  "*.png",
+                                                                                                  "*.jpg",
+                                                                                                  "*.jpeg",
+                                                                                                  "*.webp",
+                                                                                                  "*.bmp"
+                                                                                              ]
+                                                                                }
+                                                                            ]
+                                                            }
+                                            },
+                     "garage-custom-file":  {
+                                                "type":  "file",
+                                                "name":  "Override: Garage / Icons",
+                                                "description":  "Optional custom video or image specifically for the Icon Garage.",
+                                                "default":  "",
+                                                "control":  {
+                                                                "filters":  [
+                                                                                {
+                                                                                    "description":  "Videos and Images",
+                                                                                    "files":  [
+                                                                                                  "*.mp4",
+                                                                                                  "*.mov",
+                                                                                                  "*.mkv",
+                                                                                                  "*.avi",
+                                                                                                  "*.wmv",
+                                                                                                  "*.webm",
+                                                                                                  "*.png",
+                                                                                                  "*.jpg",
+                                                                                                  "*.jpeg",
+                                                                                                  "*.webp",
+                                                                                                  "*.bmp"
+                                                                                              ]
+                                                                                }
+                                                                            ]
+                                                            }
+                                            }
                  },
     "links":  {
                   "source":  "https://github.com"

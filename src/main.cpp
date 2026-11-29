@@ -1,5 +1,11 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/CreatorLayer.hpp>
+#include <Geode/modify/LevelSearchLayer.hpp>
+#include <Geode/modify/LevelBrowserLayer.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
+#include <Geode/modify/GJGarageLayer.hpp>
+#include <Geode/modify/GauntletSelectLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CreatorLayer.hpp>
 #include <Geode/modify/LevelSearchLayer.hpp>
@@ -345,60 +351,124 @@ static bool isVideoFile(std::string pathStr) {
         });
     return ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".wmv" || ext == ".mkv" || ext == ".webm";
 }
-static asp::fs::Path resolveSelectedBackgroundPath() {
-    std::string preset = "Nullscapes";
-    if (auto presetSet = Mod::get()->getSetting("bg-preset")) {
-        if (auto strSet = geode::cast::typeinfo_cast<StringSettingV3*>(presetSet.get())) {
-            preset = strSet->getValue();
+static MenuVideoPlayer* g_sharedPlayer = nullptr;
+static std::string g_sharedVideoPath;
+static bool g_restartAfterGameplay = false;
+
+static bool isBoolSettingEnabled(char const* key, bool fallback = true) {
+    if (auto s = Mod::get()->getSetting(key)) {
+        if (auto bs = geode::cast::typeinfo_cast<BoolSettingV3*>(s.get())) {
+            return bs->getValue();
         }
     }
-    auto resDir = Mod::get()->getResourcesDir();
-    if (preset == "Nullscapes") return resDir / "nullscapes.mp4";
-    if (preset == "KOCMOC UNLEASHED") return resDir / "kocmoc.mp4";
-    if (preset == "GRIEF") return resDir / "grief.mp4";
-    if (auto setting = Mod::get()->getSetting("custom-file")) {
+    return fallback;
+}
+
+static asp::fs::Path getFileSettingPath(char const* key) {
+    if (auto setting = Mod::get()->getSetting(key)) {
         if (auto fileSetting = geode::cast::typeinfo_cast<FileSettingV3*>(setting.get())) {
             return fileSetting->getValue();
         }
     }
     return {};
 }
-static MenuVideoPlayer* g_sharedPlayer = nullptr;
-static std::string g_sharedVideoPath;
-static bool g_restartAfterGameplay = false;
 
-static bool isSubmenusEnabled() {
-    if (auto s = Mod::get()->getSetting("play-in-submenus")) {
-        if (auto bs = geode::cast::typeinfo_cast<BoolSettingV3*>(s.get())) {
-            return bs->getValue();
+static asp::fs::Path resolveBackgroundForLayer(CCLayer* layer) {
+    if (layer) {
+        asp::fs::Path overridePath;
+        if (typeinfo_cast<MenuLayer*>(layer)) {
+            overridePath = getFileSettingPath("menu-custom-file");
+        }
+        else if (typeinfo_cast<CreatorLayer*>(layer)) {
+            overridePath = getFileSettingPath("creator-custom-file");
+        }
+        else if (typeinfo_cast<GJGarageLayer*>(layer)) {
+            overridePath = getFileSettingPath("garage-custom-file");
+        }
+        else if (
+            typeinfo_cast<LevelSearchLayer*>(layer) ||
+            typeinfo_cast<LevelBrowserLayer*>(layer) ||
+            typeinfo_cast<LevelInfoLayer*>(layer) ||
+            typeinfo_cast<GauntletSelectLayer*>(layer)
+        ) {
+            overridePath = getFileSettingPath("search-custom-file");
+        }
+
+        if (!overridePath.empty() && overridePath.exists()) {
+            return overridePath;
         }
     }
-    return true;
+
+    std::string preset = "KOCMOC UNLEASHED";
+    if (auto presetSet = Mod::get()->getSetting("bg-preset")) {
+        if (auto strSet = geode::cast::typeinfo_cast<StringSettingV3*>(presetSet.get())) {
+            preset = strSet->getValue();
+        }
+    }
+    if (preset == "Default GD") return {};
+
+    auto resDir = Mod::get()->getResourcesDir();
+    if (preset == "KOCMOC UNLEASHED") return resDir / "kocmoc.mp4";
+    if (preset == "GRIEF") return resDir / "grief.mp4";
+    return getFileSettingPath("custom-file");
 }
 
-static void hideDefaultLayerBg(CCLayer* layer) {
+static void setDefaultLayerBgVisible(CCLayer* layer, bool visible) {
     if (!layer) return;
+    if (auto menuLayer = typeinfo_cast<MenuLayer*>(layer)) {
+        if (auto menuGameLayer = menuLayer->getChildByType<CCLayer>(0)) {
+            menuGameLayer->setVisible(visible);
+            if (visible) menuGameLayer->scheduleUpdate();
+            else menuGameLayer->unscheduleUpdate();
+        }
+        return;
+    }
+
     for (auto* child : CCArrayExt<CCNode*>(layer->getChildren())) {
         auto id = child->getID();
         if (id == "live-menu-bg-video"_spr || id == "live-menu-bg-sprite"_spr || id == "live-menu-dim-layer"_spr) continue;
         if (id == "main-menu-bg" || id == "background" || id == "bg") {
-            child->setVisible(false);
+            child->setVisible(visible);
             continue;
         }
         if (auto* spr = typeinfo_cast<CCSprite*>(child)) {
             if (spr->getZOrder() < 0) {
-                spr->setVisible(false);
+                spr->setVisible(visible);
             }
         }
     }
 }
 
+static void clearLayerCustomBg(CCLayer* layer) {
+    if (!layer) return;
+    if (auto oldSprite = layer->getChildByID("live-menu-bg-sprite"_spr)) oldSprite->removeFromParent();
+    if (auto oldDim = layer->getChildByID("live-menu-dim-layer"_spr)) oldDim->removeFromParent();
+    if (g_sharedPlayer && g_sharedPlayer->getParent() == layer) {
+        g_sharedPlayer->removeFromParentAndCleanup(false);
+    }
+}
+
+static bool shouldYieldToLevelThumbnails(CCLayer* layer) {
+    if (!layer || !typeinfo_cast<LevelInfoLayer*>(layer)) return false;
+    if (!isBoolSettingEnabled("level-thumbnails-compat", true)) return false;
+    return Loader::get()->isModLoaded("cdc.level_thumbnails");
+}
+
 static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) {
     if (!targetLayer) return;
-    if (auto oldSprite = targetLayer->getChildByID("live-menu-bg-sprite"_spr)) oldSprite->removeFromParent();
-    if (auto oldDim = targetLayer->getChildByID("live-menu-dim-layer"_spr)) oldDim->removeFromParent();
 
-    asp::fs::Path filePath = resolveSelectedBackgroundPath();
+    if (shouldYieldToLevelThumbnails(targetLayer)) {
+        clearLayerCustomBg(targetLayer);
+        setDefaultLayerBgVisible(targetLayer, true);
+        if (g_sharedPlayer) {
+            g_sharedPlayer->m_paused = false;
+        }
+        return;
+    }
+
+    clearLayerCustomBg(targetLayer);
+
+    asp::fs::Path filePath = resolveBackgroundForLayer(targetLayer);
     int dimPercent = 25;
     if (auto dimSet = Mod::get()->getSetting("dim-opacity")) {
         if (auto intSet = geode::cast::typeinfo_cast<IntSettingV3*>(dimSet.get())) {
@@ -407,6 +477,7 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
     }
 
     if (!filePath.empty() && filePath.exists()) {
+        setDefaultLayerBgVisible(targetLayer, false);
         std::string pathStr = filePath.string();
         if (isVideoFile(pathStr)) {
             if (forceReload || !g_sharedPlayer || g_sharedVideoPath != pathStr) {
@@ -475,6 +546,15 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
             targetLayer->addChild(dimLayer);
         }
     }
+    else {
+        if (g_sharedPlayer) {
+            g_sharedPlayer->removeFromParent();
+            g_sharedPlayer->release();
+            g_sharedPlayer = nullptr;
+            g_sharedVideoPath.clear();
+        }
+        setDefaultLayerBgVisible(targetLayer, true);
+    }
 }
 
 static void onEnterGameplayScene() {
@@ -488,10 +568,6 @@ static void onEnterGameplayScene() {
 class $modify(LiveBgMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
-        if (auto menuGameLayer = this->getChildByType(0)) {
-            menuGameLayer->setVisible(false);
-            menuGameLayer->unscheduleUpdate();
-        }
         applyMenuBackground(this);
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         CCNode* btnSprite = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png");
@@ -508,75 +584,79 @@ class $modify(LiveBgMenuLayer, MenuLayer) {
                 menu_selector(LiveBgMenuLayer::onOpenBgSettings)
             );
             bgBtn->setID("live-menu-bg-settings-btn"_spr);
-            auto cornerMenu = CCMenu::create();
-            cornerMenu->setPosition({ winSize.width - 19.f, winSize.height - 19.f });
-            cornerMenu->setZOrder(100);
-            cornerMenu->setID("live-menu-bg-corner-menu"_spr);
-            cornerMenu->addChild(bgBtn);
-            this->addChild(cornerMenu);
-        }
-        return true;
-    }
-    void onEnter() {
-        MenuLayer::onEnter();
-        applyMenuBackground(this);
-    }
-    void onOpenBgSettings(CCObject*) {
-        geode::openSettingsPopup(Mod::get(), false);
-    }
+auto cornerMenu = CCMenu::create();
+cornerMenu->setPosition({ winSize.width - 19.f, winSize.height - 19.f });
+cornerMenu->setZOrder(100);
+cornerMenu->setID("live-menu-bg-corner-menu"_spr);
+cornerMenu->addChild(bgBtn);
+this->addChild(cornerMenu);
+}
+return true;
+}
+void onEnter() {
+MenuLayer::onEnter();
+applyMenuBackground(this);
+}
+void onOpenBgSettings(CCObject*) {
+geode::openSettingsPopup(Mod::get(), false);
+}
 };
-
 class $modify(LiveBgDirector, CCDirector) {
-    void willSwitchToScene(CCScene* scene) {
-        CCDirector::willSwitchToScene(scene);
-        if (!scene) return;
-
-        CCScene* targetScene = scene;
-        if (auto* trans = typeinfo_cast<CCTransitionScene*>(scene)) {
-            if (auto* inScene = trans->m_pInScene) {
-                targetScene = inScene;
-            }
-        }
-
-        if (targetScene->getChildByType<PlayLayer>(0) || targetScene->getChildByType<LevelEditorLayer>(0)) {
-            onEnterGameplayScene();
-            return;
-        }
-
-        if (auto* mainMenu = targetScene->getChildByType<MenuLayer>(0)) {
-            applyMenuBackground(mainMenu);
-            return;
-        }
-
-        if (isSubmenusEnabled()) {
-            if (auto* layer = targetScene->getChildByType<CCLayer>(0)) {
-                hideDefaultLayerBg(layer);
-                applyMenuBackground(layer);
-            }
-        }
-    }
+void willSwitchToScene(CCScene* scene) {
+CCDirector::willSwitchToScene(scene);
+if (!scene) return;
+CCScene* targetScene = scene;
+            if (auto* trans = typeinfo_cast<CCTransitionScene*>(scene)) {
+if (auto* inScene = trans->m_pInScene) {
+targetScene = inScene;
+}
+}
+if (targetScene->getChildByType<PlayLayer>(0) || targetScene->getChildByType<LevelEditorLayer>(0)) {
+onEnterGameplayScene();
+return;
+}
+if (auto* mainMenu = targetScene->getChildByType<MenuLayer>(0)) {
+applyMenuBackground(mainMenu);
+return;
+}
+if (isBoolSettingEnabled("play-in-submenus", true)) {
+if (auto* layer = targetScene->getChildByType<CCLayer>(0)) {
+applyMenuBackground(layer);
+}
+}
+else if (auto* layer = targetScene->getChildByType<CCLayer>(0)) {
+clearLayerCustomBg(layer);
+setDefaultLayerBgVisible(layer, true);
+}
+}
 };
-
 class $modify(PlayLayer) {
-    bool init(GJGameLevel* level, bool useReplay) {
-        onEnterGameplayScene();
-        return PlayLayer::init(level, useReplay);
-    }
+bool init(GJGameLevel* level, bool useReplay) {
+onEnterGameplayScene();
+return PlayLayer::init(level, useReplay);
+}
 };
-
 class $modify(LevelEditorLayer) {
-    bool init(GJGameLevel* level, bool noUI) {
-        onEnterGameplayScene();
-        return LevelEditorLayer::init(level, noUI);
-    }
+bool init(GJGameLevel* level, bool noUI) {
+onEnterGameplayScene();
+return LevelEditorLayer::init(level, noUI);
+}
 };
-
 $execute {
-    geode::listenForAllSettingChanges([](std::string_view key, std::shared_ptr<geode::SettingV3>) {
-        if (auto scene = CCScene::get()) {
-            if (auto menuLayer = scene->getChildByType<MenuLayer>(0)) {
-                applyMenuBackground(menuLayer, true);
-            }
-        }
-    });
+geode::listenForAllSettingChanges([](std::string_view key, std::shared_ptr<geode::SettingV3>) {
+if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+if (auto* mainMenu = scene->getChildByType<MenuLayer>(0)) {
+applyMenuBackground(mainMenu, true);
+}
+else if (auto* layer = scene->getChildByType<CCLayer>(0)) {
+if (isBoolSettingEnabled("play-in-submenus", true)) {
+applyMenuBackground(layer, true);
+}
+else {
+clearLayerCustomBg(layer);
+setDefaultLayerBgVisible(layer, true);
+}
+}
+}
+});
 }
