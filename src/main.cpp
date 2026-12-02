@@ -846,9 +846,9 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
                 }
             }
             else {
-                #endif
-            startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
+                startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
             }
+#endif
         }
         else if (isVideoFile(sourceStr)) {
             startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
