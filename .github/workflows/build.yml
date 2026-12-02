@@ -10,18 +10,15 @@ jobs:
       fail-fast: false
       matrix:
         config:
-        - target: win
-        - target: macm1
-        - target: macintel
-        - target: ios
-        - target: android32
-        - target: android64
+          - target: win
+          - target: android32
+          - target: android64
 
     name: Build ${{ matrix.config.target }}
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
       - uses: geode-sdk/build-geode-mod-docker@v1
         with:

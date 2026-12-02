@@ -3,13 +3,18 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
+#ifdef GEODE_IS_WINDOWS
 #include <commdlg.h>
+#else
+#include <Geode/utils/file.hpp>
+#endif
 #include <functional>
 
 using namespace geode::prelude;
 
 static std::function<void()> g_onPlaylistSelectionChanged = nullptr;
 
+#ifdef GEODE_IS_WINDOWS
 static std::string openVideoFileDialog() {
     wchar_t fileBuf[MAX_PATH] = {0};
     OPENFILENAMEW ofn{};
@@ -22,6 +27,7 @@ static std::string openVideoFileDialog() {
     if (GetOpenFileNameW(&ofn)) return geode::utils::string::wideToUtf8(fileBuf);
     return "";
 }
+#endif
 
 static std::string getDisplayTitleForSource(std::string const& src) {
     if (src.find("youtube.com") != std::string::npos || src.find("youtu.be") != std::string::npos) return "YouTube: " + src;
@@ -127,10 +133,34 @@ protected:
     }
 
     void onAddFile(CCObject*) {
+#ifdef GEODE_IS_WINDOWS
         auto path = openVideoFileDialog(); if (path.empty()) return;
         auto* pl = getPl(); if (!pl) return;
-        if (std::find(pl->items.begin(), pl->items.end(), path) != pl->items.end()) { FLAlertLayer::create("Duplicate", "This video is already in this playlist!", "OK")->show(); return; } pl->items.push_back(path); PlaylistStore::get().save(); refreshList();
+        if (std::find(pl->items.begin(), pl->items.end(), path) != pl->items.end()) { FLAlertLayer::create("Duplicate", "This video is already in this playlist!", "OK")->show(); return; }
+        pl->items.push_back(path); PlaylistStore::get().save(); refreshList();
         if (PlaylistStore::get().activeId == m_playlistId && g_onPlaylistSelectionChanged) g_onPlaylistSelectionChanged();
+#else
+        auto plId = m_playlistId;
+        geode::Ref<PlaylistEditorPopup> self = this;
+        geode::utils::file::pick(
+            geode::utils::file::PickMode::OpenFile,
+            geode::utils::file::FilePickOptions{}
+        ).listen([self, plId](geode::Result<std::filesystem::path>* res) {
+            if (!res || !res->isOk()) return;
+            auto path = geode::utils::string::pathToString(res->unwrap());
+            if (path.empty()) return;
+            auto* pl = PlaylistStore::get().findById(plId);
+            if (!pl) return;
+            if (std::find(pl->items.begin(), pl->items.end(), path) != pl->items.end()) {
+                FLAlertLayer::create("Duplicate", "This video is already in this playlist!", "OK")->show();
+                return;
+            }
+            pl->items.push_back(path);
+            PlaylistStore::get().save();
+            if (self) self->refreshList();
+            if (PlaylistStore::get().activeId == plId && g_onPlaylistSelectionChanged) g_onPlaylistSelectionChanged();
+        });
+#endif
     }
 
     void onAddUrl(CCObject*) {

@@ -2,6 +2,7 @@
 #include <Geode/modify/FLAlertLayer.hpp>
 #include <Geode/Geode.hpp>
 #include "PlaylistUI.hpp"
+#include "AndroidVideoPlayer.hpp"
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CreatorLayer.hpp>
 #include <Geode/modify/LevelSearchLayer.hpp>
@@ -48,6 +49,7 @@ using namespace geode::prelude;
 #pragma comment(lib, "urlmon.lib")
 #pragma comment(lib, "shell32.lib")
 
+#ifdef GEODE_IS_WINDOWS
 static asp::fs::Path getYtDlpPath() {
     return Mod::get()->getConfigDir() / "yt-dlp.exe";
 }
@@ -217,7 +219,10 @@ static void convertBgraToRgbaFast(const uint8_t* src, uint8_t* dst, UINT32 width
     }
 }
 
+#endif
+
 static void checkAndAttachPlaylistsBtn();
+#ifdef GEODE_IS_WINDOWS
 class MenuVideoPlayer : public CCNode {
 public:
     IMFSourceReader* m_reader = nullptr;
@@ -489,6 +494,8 @@ public:
     }
 };
 
+#endif
+
 static bool isVideoFile(std::string pathStr) {
     auto dotPos = pathStr.find_last_of('.');
     if (dotPos == std::string::npos) return false;
@@ -666,7 +673,12 @@ static void startPlayerWithStreamOrFile(CCLayer* targetLayer, std::string const&
             g_sharedPlayer = nullptr;
         }
         g_sharedVideoPath = sourceKey;
-        if (auto videoNode = MenuVideoPlayer::create(utf8ToWide(streamOrPath))) {
+        #ifdef GEODE_IS_WINDOWS
+        auto videoNode = MenuVideoPlayer::create(utf8ToWide(streamOrPath));
+#else
+        auto videoNode = MenuVideoPlayer::create(streamOrPath);
+#endif
+        if (videoNode) {
             videoNode->retain();
             g_sharedPlayer = videoNode;
         }
@@ -781,6 +793,11 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
     if (!sourceStr.empty()) {
         setDefaultLayerBgVisible(targetLayer, false);
         if (isUrl) {
+            #ifndef GEODE_IS_WINDOWS
+            if (isYouTubeUrl(sourceStr)) { setDefaultLayerBgVisible(targetLayer, true); return; }
+            startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
+            return;
+#else
             if (isYouTubeUrl(sourceStr)) {
                 showYouTubeLoadingOverlay();
                 if (!hasYtDlp()) {
@@ -827,7 +844,8 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
                 }
             }
             else {
-                startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
+                #endif
+            startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
             }
         }
         else if (isVideoFile(sourceStr)) {
