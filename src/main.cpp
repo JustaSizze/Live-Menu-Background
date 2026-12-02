@@ -21,6 +21,7 @@
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 
+#ifdef GEODE_IS_WINDOWS
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -48,6 +49,7 @@ using namespace geode::prelude;
 #include <cstdio>
 #pragma comment(lib, "urlmon.lib")
 #pragma comment(lib, "shell32.lib")
+#endif
 
 #ifdef GEODE_IS_WINDOWS
 static asp::fs::Path getYtDlpPath() {
