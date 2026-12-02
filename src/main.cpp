@@ -1,4 +1,7 @@
+#include <Geode/modify/CCLayer.hpp>
+#include <Geode/modify/FLAlertLayer.hpp>
 #include <Geode/Geode.hpp>
+#include "PlaylistUI.hpp"
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CreatorLayer.hpp>
 #include <Geode/modify/LevelSearchLayer.hpp>
@@ -39,6 +42,148 @@
 
 using namespace geode::prelude;
 
+#include <Geode/utils/web.hpp>
+#include <shellapi.h>
+#include <cstdio>
+#pragma comment(lib, "urlmon.lib")
+#pragma comment(lib, "shell32.lib")
+
+static asp::fs::Path getYtDlpPath() {
+    return Mod::get()->getConfigDir() / "yt-dlp.exe";
+}
+
+static bool hasYtDlp() {
+    auto p = getYtDlpPath();
+    if (!p.exists()) return false;
+    auto w = geode::utils::string::utf8ToWide(p.string());
+    std::error_code ec;
+    auto sz = std::filesystem::file_size(std::filesystem::path(w), ec);
+    return !ec && sz > 10000000;
+}
+static std::atomic<bool> g_downloadingYtDlp{ false };
+static bool g_ytDlpPromptOpen = false;
+static std::mutex g_urlCacheMutex;
+static std::string g_cachedYtUrl;
+static std::string g_cachedDirectStream;
+static std::atomic<bool> g_resolvingUrl{ false };
+
+static bool isHttpUrl(std::string const& s) {
+    return s.find("http://") == 0 || s.find("https://") == 0;
+}
+
+static bool isYouTubeUrl(std::string const& s) {
+    return s.find("youtube.com") != std::string::npos || s.find("youtu.be") != std::string::npos;
+}
+
+static void promptDownloadYtDlp() {
+    if (g_downloadingYtDlp) return;
+    Loader::get()->queueInMainThread([]() {
+        auto popup = geode::createQuickPopup(
+            "YouTube Helper Required",
+            "To stream YouTube videos without downloading them, <cy>yt-dlp.exe</c> is needed.\nDownload it automatically now?",
+            "Cancel", "Download",
+            [](FLAlertLayer*, bool btn2) {
+                if (!btn2 || g_downloadingYtDlp) return;
+                g_downloadingYtDlp = true;
+                auto info = FLAlertLayer::create("Downloading", "Downloading yt-dlp.exe in background... Please wait ~5-15 seconds.", "OK");
+                info->setZOrder(1050);
+                info->show();
+                std::thread([]() {
+                    auto targetPath = std::filesystem::path(geode::utils::string::utf8ToWide(getYtDlpPath().string()));
+                    std::filesystem::create_directories(targetPath.parent_path());
+                    std::wstring destW = targetPath.wstring();
+                    SetEnvironmentVariableW(L"YTDLP_OUT", destW.c_str());
+                    std::wstring cmdW = L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -UseBasicParsing -Uri https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile $env:YTDLP_OUT\"";
+                    STARTUPINFOW si{};
+                    si.cb = sizeof(si);
+                    si.dwFlags = STARTF_USESHOWWINDOW;
+                    si.wShowWindow = SW_HIDE;
+                    PROCESS_INFORMATION pi{};
+                    std::vector<wchar_t> buf(cmdW.begin(), cmdW.end());
+                    buf.push_back(L'\0');
+                    BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+                    if (ok) {
+                        WaitForSingleObject(pi.hProcess, 120000);
+                        CloseHandle(pi.hProcess);
+                        CloseHandle(pi.hThread);
+                    }
+                    bool saved = hasYtDlp();
+                    Loader::get()->queueInMainThread([saved]() {
+                        g_downloadingYtDlp = false;
+                        if (saved) {
+                            FLAlertLayer::create("Success!", "yt-dlp.exe is installed! You can now paste YouTube URLs.", "OK")->show();
+                        }
+                        else {
+                            FLAlertLayer::create("Download Failed", "Could not download yt-dlp.exe. Check your internet connection.", "OK")->show();
+                        }
+                    });
+                }).detach();
+            },
+            false
+        );
+        if (popup) {
+            popup->setZOrder(1050);
+            popup->show();
+        }
+    });
+}
+static std::string runYtDlpResolve(std::string const& ytUrl) {
+    std::wstring exeW = geode::utils::string::utf8ToWide(getYtDlpPath().string());
+    std::wstring urlW = geode::utils::string::utf8ToWide(ytUrl);
+    std::wstring cmdLine = L"\"" + exeW + L"\" -g --no-warnings --no-playlist --extractor-args \"youtube:player_client=android\" -f \"bestvideo[ext=mp4][vcodec^=avc1][height<=1080]/bestvideo[ext=mp4][vcodec^=avc1]/best[ext=mp4]\" \"" + urlW + L"\"";
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE hRead = nullptr, hWrite = nullptr;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return {};
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+
+    BOOL ok = CreateProcessW(
+        exeW.c_str(),
+        cmdBuf.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi
+    );
+    CloseHandle(hWrite);
+    if (!ok) { DWORD err = GetLastError(); CloseHandle(hRead); return "CreateProcess err=" + std::to_string(err) + " path=" + getYtDlpPath().string(); }
+
+    std::string out;
+    char buf[1024];
+    DWORD bytesRead = 0;
+    while (ReadFile(hRead, buf, sizeof(buf) - 1, &bytesRead, nullptr) && bytesRead > 0) {
+        buf[bytesRead] = '\0';
+        out += buf;
+    }
+    WaitForSingleObject(pi.hProcess, 15000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(hRead);
+
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) {
+        out.pop_back();
+    }
+    auto nl = out.find('\n');
+    if (nl != std::string::npos) out = out.substr(0, nl);
+    return out;
+}
 static std::wstring utf8ToWide(std::string const& str) {
     if (str.empty()) return L"";
     int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), nullptr, 0);
@@ -72,6 +217,7 @@ static void convertBgraToRgbaFast(const uint8_t* src, uint8_t* dst, UINT32 width
     }
 }
 
+static void checkAndAttachPlaylistsBtn();
 class MenuVideoPlayer : public CCNode {
 public:
     IMFSourceReader* m_reader = nullptr;
@@ -207,7 +353,7 @@ public:
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         float scaleX = winSize.width / m_sprite->getContentSize().width;
         float scaleY = winSize.height / m_sprite->getContentSize().height;
-        m_sprite->setScale(std::max(scaleX, scaleY));
+        m_sprite->setScale(std::max(scaleX, scaleY) * 1.14f);
         m_sprite->setPosition(winSize / 2);
         this->addChild(m_sprite);
 
@@ -320,6 +466,7 @@ public:
     }
 
     void update(float dt) override {
+        checkAndAttachPlaylistsBtn();
         if (!m_paused && !this->getParent()) {
             if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
                 for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
@@ -373,17 +520,98 @@ static asp::fs::Path getFileSettingPath(char const* key) {
     return {};
 }
 
-static asp::fs::Path resolveBackgroundForLayer(CCLayer* layer) {
+
+static std::string getStringSettingVal(char const* key) {
+    if (auto s = Mod::get()->getSetting(key)) {
+        if (auto ss = geode::cast::typeinfo_cast<StringSettingV3*>(s.get())) {
+            return ss->getValue();
+        }
+    }
+    return {};
+}
+
+static bool g_ignoreSettingLock = false;
+
+static bool enforceMutualSlotLock(std::string_view changedKey) {
+    if (g_ignoreSettingLock) return false;
+    static const std::pair<const char*, const char*> pairs[] = {
+        {"custom-file", "custom-url"},
+        {"menu-custom-file", "menu-custom-url"},
+        {"creator-custom-file", "creator-custom-url"},
+        {"search-custom-file", "search-custom-url"},
+        {"garage-custom-file", "garage-custom-url"}
+    };
+
+    for (auto const& [fileKey, urlKey] : pairs) {
+        if (changedKey == fileKey) {
+            auto fPath = getFileSettingPath(fileKey);
+            auto uVal = getStringSettingVal(urlKey);
+            if (!fPath.empty() && !uVal.empty()) {
+                g_ignoreSettingLock = true;
+                if (auto s = Mod::get()->getSetting(fileKey)) {
+                    if (auto fs = geode::cast::typeinfo_cast<FileSettingV3*>(s.get())) {
+                        fs->setValue({});
+                    }
+                }
+                g_ignoreSettingLock = false;
+                FLAlertLayer::create("Error!", "Clear the other video slot first.", "OK")->show();
+                return true;
+            }
+        }
+        else if (changedKey == urlKey) {
+            auto fPath = getFileSettingPath(fileKey);
+            auto uVal = getStringSettingVal(urlKey);
+            if (!uVal.empty() && !fPath.empty()) {
+                g_ignoreSettingLock = true;
+                if (auto s = Mod::get()->getSetting(urlKey)) {
+                    if (auto ss = geode::cast::typeinfo_cast<StringSettingV3*>(s.get())) {
+                        ss->setValue("");
+                    }
+                }
+                g_ignoreSettingLock = false;
+                FLAlertLayer::create("Error!", "Clear the other video slot first.", "OK")->show();
+                return true;
+            }
+            if (!uVal.empty() && isYouTubeUrl(uVal) && !hasYtDlp()) {
+                g_ignoreSettingLock = true;
+                if (auto s = Mod::get()->getSetting(urlKey)) {
+                    if (auto ss = geode::cast::typeinfo_cast<StringSettingV3*>(s.get())) {
+                        ss->setValue("");
+                    }
+                }
+                g_ignoreSettingLock = false;
+                promptDownloadYtDlp();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static std::string resolveMediaSourceForLayer(CCLayer* layer, bool& outIsUrl) {
+    if (auto* activePl = PlaylistStore::get().getActive()) {
+        auto plSrc = PlaylistStore::get().getCurrentOrFirstSource();
+        if (!plSrc.empty()) {
+            outIsUrl = (plSrc.find("http://") == 0 || plSrc.find("https://") == 0);
+            return plSrc;
+        }
+    }
+    outIsUrl = false;
+    const char* fileKey = nullptr;
+    const char* urlKey = nullptr;
+
     if (layer) {
-        asp::fs::Path overridePath;
         if (typeinfo_cast<MenuLayer*>(layer)) {
-            overridePath = getFileSettingPath("menu-custom-file");
+            fileKey = "menu-custom-file";
+            urlKey = "menu-custom-url";
         }
         else if (typeinfo_cast<CreatorLayer*>(layer)) {
-            overridePath = getFileSettingPath("creator-custom-file");
+            fileKey = "creator-custom-file";
+            urlKey = "creator-custom-url";
         }
         else if (typeinfo_cast<GJGarageLayer*>(layer)) {
-            overridePath = getFileSettingPath("garage-custom-file");
+            fileKey = "garage-custom-file";
+            urlKey = "garage-custom-url";
         }
         else if (
             typeinfo_cast<LevelSearchLayer*>(layer) ||
@@ -391,39 +619,85 @@ static asp::fs::Path resolveBackgroundForLayer(CCLayer* layer) {
             typeinfo_cast<LevelInfoLayer*>(layer) ||
             typeinfo_cast<GauntletSelectLayer*>(layer)
         ) {
-            overridePath = getFileSettingPath("search-custom-file");
-        }
-
-        if (!overridePath.empty() && overridePath.exists()) {
-            return overridePath;
+            fileKey = "search-custom-file";
+            urlKey = "search-custom-url";
         }
     }
 
-    std::string preset = "KOCMOC UNLEASHED";
-    if (auto presetSet = Mod::get()->getSetting("bg-preset")) {
-        if (auto strSet = geode::cast::typeinfo_cast<StringSettingV3*>(presetSet.get())) {
-            preset = strSet->getValue();
+    if (urlKey) {
+        auto u = getStringSettingVal(urlKey);
+        if (!u.empty() && isHttpUrl(u)) {
+            outIsUrl = true;
+            return u;
         }
     }
+    if (fileKey) {
+        auto f = getFileSettingPath(fileKey);
+        if (!f.empty() && f.exists()) {
+            return f.string();
+        }
+    }
+
+    std::string preset = getStringSettingVal("bg-preset");
+    if (preset.empty()) preset = "KOCMOC UNLEASHED";
     if (preset == "Default GD") return {};
 
     auto resDir = Mod::get()->getResourcesDir();
-    if (preset == "KOCMOC UNLEASHED") return resDir / "kocmoc.mp4";
-    if (preset == "GRIEF") return resDir / "grief.mp4";
-    return getFileSettingPath("custom-file");
+    if (preset == "KOCMOC UNLEASHED") return (resDir / "kocmoc.mp4").string();
+    if (preset == "GRIEF") return (resDir / "grief.mp4").string();
+
+    auto mainUrl = getStringSettingVal("custom-url");
+    if (!mainUrl.empty() && isHttpUrl(mainUrl)) {
+        outIsUrl = true;
+        return mainUrl;
+    }
+    auto mainFile = getFileSettingPath("custom-file");
+    if (!mainFile.empty() && mainFile.exists()) {
+        return mainFile.string();
+    }
+    return {};
+}
+static void startPlayerWithStreamOrFile(CCLayer* targetLayer, std::string const& streamOrPath, std::string const& sourceKey, bool forceReload) {
+    if (!targetLayer) return;
+    if (forceReload || !g_sharedPlayer || g_sharedVideoPath != sourceKey) {
+        if (g_sharedPlayer) {
+            g_sharedPlayer->removeFromParent();
+            g_sharedPlayer->release();
+            g_sharedPlayer = nullptr;
+        }
+        g_sharedVideoPath = sourceKey;
+        if (auto videoNode = MenuVideoPlayer::create(utf8ToWide(streamOrPath))) {
+            videoNode->retain();
+            g_sharedPlayer = videoNode;
+        }
+    }
+    if (g_sharedPlayer) {
+        g_sharedPlayer->m_paused = false;
+        if (g_restartAfterGameplay) {
+            g_restartAfterGameplay = false;
+            g_sharedPlayer->m_restartRequested = true;
+        }
+        if (g_sharedPlayer->getParent() != targetLayer) {
+            g_sharedPlayer->removeFromParentAndCleanup(false);
+            g_sharedPlayer->setZOrder(-10);
+            g_sharedPlayer->setID("live-menu-bg-video"_spr);
+            targetLayer->addChild(g_sharedPlayer);
+            g_sharedPlayer->onEnter();
+            g_sharedPlayer->scheduleUpdate();
+        }
+    }
 }
 
 static void setDefaultLayerBgVisible(CCLayer* layer, bool visible) {
     if (!layer) return;
     if (auto menuLayer = typeinfo_cast<MenuLayer*>(layer)) {
-        if (auto menuGameLayer = menuLayer->getChildByType<CCLayer>(0)) {
+        if (auto menuGameLayer = menuLayer->getChildByType(0)) {
             menuGameLayer->setVisible(visible);
             if (visible) menuGameLayer->scheduleUpdate();
             else menuGameLayer->unscheduleUpdate();
         }
         return;
     }
-
     for (auto* child : CCArrayExt<CCNode*>(layer->getChildren())) {
         auto id = child->getID();
         if (id == "live-menu-bg-video"_spr || id == "live-menu-bg-sprite"_spr || id == "live-menu-dim-layer"_spr) continue;
@@ -454,21 +728,49 @@ static bool shouldYieldToLevelThumbnails(CCLayer* layer) {
     return Loader::get()->isModLoaded("cdc.level_thumbnails");
 }
 
+static void showYouTubeLoadingOverlay() {
+    auto scene = CCDirector::sharedDirector()->getRunningScene();
+    if (!scene) return;
+    auto* mainMenu = scene->getChildByType<MenuLayer>(0);
+    if (!mainMenu) return;
+    mainMenu->removeChildByID("live-bg-yt-loading");
+
+    auto winSize = CCDirector::sharedDirector()->getWinSize();
+    auto lbl = CCLabelBMFont::create("Loading.", "bigFont.fnt");
+    if (!lbl) return;
+    lbl->setID("live-bg-yt-loading");
+    lbl->setAnchorPoint({0.f, 1.f});
+    lbl->setScale(0.42f);
+    lbl->setPosition({34.f, winSize.height - 6.f});
+    lbl->setOpacity(240);
+    mainMenu->addChild(lbl, 5);
+
+    auto actions = CCArray::create();
+    for (int step = 1; step <= 10; ++step) {
+        int dots = (step % 3) + 1;
+        actions->addObject(CCDelayTime::create(0.45f));
+        if (dots == 1) actions->addObject(geode::cocos::CallFuncExt::create([lbl]() { lbl->setString("Loading."); }));
+        else if (dots == 2) actions->addObject(geode::cocos::CallFuncExt::create([lbl]() { lbl->setString("Loading.."); }));
+        else actions->addObject(geode::cocos::CallFuncExt::create([lbl]() { lbl->setString("Loading..."); }));
+    }
+    actions->addObject(CCFadeOut::create(0.5f));
+    actions->addObject(CCRemoveSelf::create());
+    lbl->runAction(CCSequence::create(actions));
+}
 static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) {
     if (!targetLayer) return;
 
     if (shouldYieldToLevelThumbnails(targetLayer)) {
         clearLayerCustomBg(targetLayer);
         setDefaultLayerBgVisible(targetLayer, true);
-        if (g_sharedPlayer) {
-            g_sharedPlayer->m_paused = false;
-        }
+        if (g_sharedPlayer) g_sharedPlayer->m_paused = false;
         return;
     }
 
     clearLayerCustomBg(targetLayer);
 
-    asp::fs::Path filePath = resolveBackgroundForLayer(targetLayer);
+    bool isUrl = false;
+    std::string sourceStr = resolveMediaSourceForLayer(targetLayer, isUrl);
     int dimPercent = 25;
     if (auto dimSet = Mod::get()->getSetting("dim-opacity")) {
         if (auto intSet = geode::cast::typeinfo_cast<IntSettingV3*>(dimSet.get())) {
@@ -476,37 +778,60 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
         }
     }
 
-    if (!filePath.empty() && filePath.exists()) {
+    if (!sourceStr.empty()) {
         setDefaultLayerBgVisible(targetLayer, false);
-        std::string pathStr = filePath.string();
-        if (isVideoFile(pathStr)) {
-            if (forceReload || !g_sharedPlayer || g_sharedVideoPath != pathStr) {
-                if (g_sharedPlayer) {
-                    g_sharedPlayer->removeFromParent();
-                    g_sharedPlayer->release();
-                    g_sharedPlayer = nullptr;
+        if (isUrl) {
+            if (isYouTubeUrl(sourceStr)) {
+                showYouTubeLoadingOverlay();
+                if (!hasYtDlp()) {
+                    setDefaultLayerBgVisible(targetLayer, true);
+                    promptDownloadYtDlp();
+                    return;
                 }
-                g_sharedVideoPath = pathStr;
-                if (auto videoNode = MenuVideoPlayer::create(utf8ToWide(pathStr))) {
-                    videoNode->retain();
-                    g_sharedPlayer = videoNode;
+                std::string cachedStream;
+                {
+                    std::lock_guard<std::mutex> lock(g_urlCacheMutex);
+                    if (g_cachedYtUrl == sourceStr && !g_cachedDirectStream.empty()) {
+                        cachedStream = g_cachedDirectStream;
+                    }
+                }
+                if (!cachedStream.empty()) {
+                    startPlayerWithStreamOrFile(targetLayer, cachedStream, sourceStr, forceReload);
+                }
+                else if (!g_resolvingUrl.exchange(true)) {
+                    std::thread([sourceStr, forceReload]() {
+                        std::string resolved = runYtDlpResolve(sourceStr);
+                        g_resolvingUrl = false;
+                        if (!resolved.empty() && isHttpUrl(resolved)) {
+                            {
+                                std::lock_guard<std::mutex> lock(g_urlCacheMutex);
+                                g_cachedYtUrl = sourceStr;
+                                g_cachedDirectStream = resolved;
+                            }
+                            Loader::get()->queueInMainThread([sourceStr, resolved, forceReload]() {
+                                if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+                                    CCLayer* activeLayer = scene->getChildByType<MenuLayer>(0);
+                                    if (!activeLayer) activeLayer = scene->getChildByType<CCLayer>(0);
+                                    if (activeLayer) {
+                                        startPlayerWithStreamOrFile(activeLayer, resolved, sourceStr, forceReload);
+                                    }
+                                }
+                            });
+                        }
+                        else {
+                            Loader::get()->queueInMainThread([resolved]() {
+                                FLAlertLayer::create("YouTube Stream Error", ("yt-dlp returned:\n" + (resolved.empty() ? std::string("Empty response (yt-dlp not found or blocked)") : resolved.substr(0, 220))).c_str(), "OK")->show();
+                            });
+                        }
+                    }).detach();
                 }
             }
-            if (g_sharedPlayer) {
-                g_sharedPlayer->m_paused = false;
-                if (g_restartAfterGameplay) {
-                    g_restartAfterGameplay = false;
-                    g_sharedPlayer->m_restartRequested = true;
-                }
-                if (g_sharedPlayer->getParent() != targetLayer) {
-                    g_sharedPlayer->removeFromParentAndCleanup(false);
-                    g_sharedPlayer->setZOrder(-10);
-                    g_sharedPlayer->setID("live-menu-bg-video"_spr);
-                    targetLayer->addChild(g_sharedPlayer);
-                    g_sharedPlayer->onEnter();
-                    g_sharedPlayer->scheduleUpdate();
-                }
+            else {
+                startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
             }
+        }
+        else if (isVideoFile(sourceStr)) {
+            startPlayerWithStreamOrFile(targetLayer, sourceStr, sourceStr, forceReload);
         }
         else {
             if (g_sharedPlayer) {
@@ -515,7 +840,7 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
                 g_sharedPlayer = nullptr;
                 g_sharedVideoPath.clear();
             }
-            auto bytesRes = file::readBinary(filePath);
+            auto bytesRes = file::readBinary(asp::fs::Path(sourceStr));
             if (bytesRes.isOk()) {
                 auto& bytes = bytesRes.unwrap();
                 auto image = new CCImage();
@@ -557,6 +882,29 @@ static void applyMenuBackground(CCLayer* targetLayer, bool forceReload = false) 
     }
 }
 
+static void cyclePresetByHotkey() {
+    auto scene = CCDirector::sharedDirector()->getRunningScene();
+    if (!scene) return;
+    if (scene->getChildByType<PlayLayer>(0) || scene->getChildByType<LevelEditorLayer>(0)) return;
+    if (scene->getChildByType<LevelSearchLayer>(0)) return;
+
+    static const std::vector<std::string> presets = {
+        "Default GD", "KOCMOC UNLEASHED", "GRIEF", "Custom File"
+    };
+    std::string cur = getStringSettingVal("bg-preset");
+    size_t nextIdx = 0;
+    for (size_t i = 0; i < presets.size(); ++i) {
+        if (presets[i] == cur) {
+            nextIdx = (i + 1) % presets.size();
+            break;
+        }
+    }
+    if (auto s = Mod::get()->getSetting("bg-preset")) {
+        if (auto ss = geode::cast::typeinfo_cast<StringSettingV3*>(s.get())) {
+            ss->setValue(presets[nextIdx]);
+        }
+    }
+}
 static void onEnterGameplayScene() {
     if (g_sharedPlayer) {
         g_sharedPlayer->m_paused = true;
@@ -599,6 +947,7 @@ applyMenuBackground(this);
 }
 void onOpenBgSettings(CCObject*) {
 geode::openSettingsPopup(Mod::get(), false);
+        Loader::get()->queueInMainThread([]() { checkAndAttachPlaylistsBtn(); });
 }
 };
 class $modify(LiveBgDirector, CCDirector) {
@@ -630,6 +979,61 @@ setDefaultLayerBgVisible(layer, true);
 }
 }
 };
+
+class PlaylistBtnHelper : public CCObject {
+public:
+    void onOpenPlaylists(CCObject*) {
+        PlaylistsManagerPopup::create()->show();
+    }
+};
+
+static bool hasOurSettingsText(CCNode* node) {
+    if (!node) return false;
+    std::string id = node->getID();
+    if (id == "apply-button" || id == "reset-all-button") return true;
+    if (auto* ta = typeinfo_cast<geode::SimpleTextArea*>(node)) {
+        std::string s = ta->getText();
+        if ((s.find("YouTube / Stream URL") != std::string::npos || s.find("Background Preset") != std::string::npos || s.find("Settings for Live Menu Background") != std::string::npos) || s.find("Live Menu Background") != std::string::npos) return true;
+    }
+    if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(node)) {
+        std::string s = lbl->getString() ? lbl->getString() : "";
+        if ((s.find("YouTube / Stream URL") != std::string::npos || s.find("Background Preset") != std::string::npos || s.find("Settings for Live Menu Background") != std::string::npos) || s.find("Live Menu Background") != std::string::npos) return true;
+    }
+    if (auto* ttf = typeinfo_cast<CCLabelTTF*>(node)) {
+        std::string s = ttf->getString() ? ttf->getString() : "";
+        if ((s.find("YouTube / Stream URL") != std::string::npos || s.find("Background Preset") != std::string::npos || s.find("Settings for Live Menu Background") != std::string::npos) || s.find("Live Menu Background") != std::string::npos) return true;
+    }
+    auto* children = node->getChildren();
+    if (!children) return false;
+    for (unsigned int i = 0; i < children->count(); ++i) {
+        if (hasOurSettingsText(static_cast<CCNode*>(children->objectAtIndex(i)))) return true;
+    }
+    return false;
+}
+
+static void checkAndAttachPlaylistsBtn() {
+    auto scene = CCDirector::sharedDirector()->getRunningScene();
+    if (!scene) return;
+    auto* children = scene->getChildren();
+    if (!children) return;
+    for (unsigned int i = 0; i < children->count(); ++i) {
+        auto* child = static_cast<CCNode*>(children->objectAtIndex(i));
+        if (!child || typeinfo_cast<MenuLayer*>(child) != nullptr || child->getChildByID("live-bg-playlists-btn-menu")) continue;
+        if (hasOurSettingsText(child)) {
+            auto spr = CCSprite::createWithSpriteFrameName("GJ_mapPacksBtn_001.png");
+            if (!spr) return;
+            spr->setScale(0.62f);
+            auto btn = CCMenuItemSpriteExtra::create(spr, child, menu_selector(PlaylistBtnHelper::onOpenPlaylists));
+            auto menu = CCMenu::createWithItem(btn);
+            menu->setID("live-bg-playlists-btn-menu");
+            menu->setTouchPriority(-510);
+            auto win = CCDirector::sharedDirector()->getWinSize();
+            menu->setPosition({36.f, win.height / 2.f + 15.f});
+            child->addChild(menu, 500);
+            break;
+        }
+    }
+}
 class $modify(PlayLayer) {
 bool init(GJGameLevel* level, bool useReplay) {
 onEnterGameplayScene();
@@ -642,21 +1046,76 @@ onEnterGameplayScene();
 return LevelEditorLayer::init(level, noUI);
 }
 };
+class GlobalPlaylistBtnWatcher : public CCObject {
+public:
+    void onTick(float) { checkAndAttachPlaylistsBtn(); }
+};
+
 $execute {
-geode::listenForAllSettingChanges([](std::string_view key, std::shared_ptr<geode::SettingV3>) {
-if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
-if (auto* mainMenu = scene->getChildByType<MenuLayer>(0)) {
-applyMenuBackground(mainMenu, true);
-}
-else if (auto* layer = scene->getChildByType<CCLayer>(0)) {
-if (isBoolSettingEnabled("play-in-submenus", true)) {
-applyMenuBackground(layer, true);
-}
-else {
-clearLayerCustomBg(layer);
-setDefaultLayerBgVisible(layer, true);
-}
-}
-}
-});
+    static auto* s_watcher = new GlobalPlaylistBtnWatcher();
+    CCDirector::sharedDirector()->getScheduler()->scheduleSelector(
+        schedule_selector(GlobalPlaylistBtnWatcher::onTick), s_watcher, 0.15f, false
+    );
+    g_onPlaylistSelectionChanged = []() {
+        g_restartAfterGameplay = true;
+        if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+            if (auto* mainMenu = scene->getChildByType<MenuLayer>(0)) {
+                applyMenuBackground(mainMenu, true);
+            }
+            else if (auto* layer = scene->getChildByType<CCLayer>(0)) {
+                applyMenuBackground(layer, true);
+            }
+        }
+    };
+    geode::listenForKeybindSettingPresses("skip-playlist-keybind", [](Keybind const& keybind, bool down, bool repeat, double timestamp) {
+        if (down && !repeat) {
+            if (auto* activePl = PlaylistStore::get().getActive(); activePl && !activePl->items.empty()) {
+                PlaylistStore::get().advanceAndGetNextSource();
+                if (g_sharedPlayer) {
+                    g_sharedPlayer->removeFromParentAndCleanup(true);
+                    g_sharedPlayer = nullptr;
+                }
+                if (g_onPlaylistSelectionChanged) g_onPlaylistSelectionChanged();
+            }
+        }
+    });
+
+    geode::listenForKeybindSettingPresses("cycle-keybind", [](Keybind const& keybind, bool down, bool repeat, double timestamp) {
+        if (down && !repeat) {
+            cyclePresetByHotkey();
+        }
+    });
+
+    geode::listenForAllSettingChanges([](std::string_view key, std::shared_ptr<geode::SettingV3>) {
+        if (key == "cycle-keybind" || key == "skip-playlist-keybind") {
+            auto k1 = Mod::get()->getSettingValue<std::vector<Keybind>>("cycle-keybind");
+            auto k2 = Mod::get()->getSettingValue<std::vector<Keybind>>("skip-playlist-keybind");
+            bool conflict = false;
+            for (auto const& a : k1) {
+                for (auto const& b : k2) {
+                    if (a == b) conflict = true;
+                }
+            }
+            if (conflict) {
+                if (auto kbSet = std::static_pointer_cast<geode::KeybindSettingV3>(Mod::get()->getSetting(key))) kbSet->setValue({});
+                FLAlertLayer::create("Keybind Conflict", "This keybind is already assigned to another setting!", "OK")->show();
+                return;
+            }
+        }
+        if (enforceMutualSlotLock(key)) return;
+        if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+            if (auto* mainMenu = scene->getChildByType<MenuLayer>(0)) {
+                applyMenuBackground(mainMenu, true);
+            }
+            else if (auto* layer = scene->getChildByType<CCLayer>(0)) {
+                if (isBoolSettingEnabled("play-in-submenus", true)) {
+                    applyMenuBackground(layer, true);
+                }
+                else {
+                    clearLayerCustomBg(layer);
+                    setDefaultLayerBgVisible(layer, true);
+                }
+            }
+        }
+    });
 }

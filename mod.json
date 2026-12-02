@@ -5,7 +5,7 @@
            },
     "id":  "justasizze.live-menu-background",
     "name":  "Live Menu Background",
-    "version":  "v1.2.0",
+    "version": "v1.3.0",
     "developer":  "JustaSizze",
     "description":  "Set custom animated videos or images as your Geometry Dash main menu background.",
     "resources":  {
@@ -17,7 +17,7 @@
                      "perf-tip":  {
                                       "type":  "info",
                                       "name":  "Performance Tip",
-                                      "description":  "Tip: avoid using videos above 1080p to keep your frame rate up."
+                                      "description":  "Tip: Local video files provide better quality than YouTube links (avoid >1080p for best FPS)."
                                   },
                      "bg-preset":  {
                                        "type":  "string",
@@ -31,12 +31,32 @@
                                                       "Custom File"
                                                   ]
                                    },
+                     "cycle-keybind":  {
+                                           "type":  "keybind",
+                                           "name":  "Cycle Background Preset",
+                                           "description":  "Press this key in menus to switch between Default GD and presets (disabled in Level Search and text inputs).",
+                                           "default":  "F8",
+                                           "category":  "universal"
+                                       },
+        "skip-playlist-keybind": {
+            "type": "keybind",
+            "name": "Skip Playlist Video",
+            "description": "Press this key to skip to the next video in the active playlist.",
+            "default": [],
+            "category": "universal"
+        },
                      "custom-file":  {
                                          "type":  "file",
                                          "name":  "Custom Background File",
                                          "description":  "Used when Background Preset is set to Custom File.",
                                          "default":  ""
                                      },
+                     "custom-url":  {
+                                        "type":  "string",
+                                        "name":  "  ↳ YouTube / Stream URL (Main)",
+                                        "description":  "Paste a YouTube or direct video URL. Clear Custom File above first. Requires yt-dlp.exe helper.",
+                                        "default":  ""
+                                    },
                      "dim-opacity":  {
                                          "type":  "int",
                                          "name":  "Background Dim (%)",
@@ -87,6 +107,12 @@
                                                                           ]
                                                           }
                                           },
+                     "menu-custom-url":  {
+                                             "type":  "string",
+                                             "name":  "  ↳ URL: Main Menu",
+                                             "description":  "Optional YouTube/Stream URL for Main Menu. Clear Override: Main Menu file above first.",
+                                             "default":  ""
+                                         },
                      "creator-custom-file":  {
                                                  "type":  "file",
                                                  "name":  "Override: Creator / Play Menu",
@@ -113,6 +139,12 @@
                                                                              ]
                                                              }
                                              },
+                     "creator-custom-url":  {
+                                                "type":  "string",
+                                                "name":  "  ↳ URL: Creator / Play Menu",
+                                                "description":  "Optional YouTube/Stream URL for Creator/Play menu. Clear the file slot above first.",
+                                                "default":  ""
+                                            },
                      "search-custom-file":  {
                                                 "type":  "file",
                                                 "name":  "Override: Search \u0026 Levels",
@@ -139,6 +171,12 @@
                                                                             ]
                                                             }
                                             },
+                     "search-custom-url":  {
+                                               "type":  "string",
+                                               "name":  "  ↳ URL: Search \u0026 Levels",
+                                               "description":  "Optional YouTube/Stream URL for Search \u0026 Levels. Clear the file slot above first.",
+                                               "default":  ""
+                                           },
                      "garage-custom-file":  {
                                                 "type":  "file",
                                                 "name":  "Override: Garage / Icons",
@@ -164,7 +202,13 @@
                                                                                 }
                                                                             ]
                                                             }
-                                            }
+                                            },
+                     "garage-custom-url":  {
+                                               "type":  "string",
+                                               "name":  "  ↳ URL: Garage / Icons",
+                                               "description":  "Optional YouTube/Stream URL for Garage. Clear the file slot above first.",
+                                               "default":  ""
+                                           }
                  },
     "links":  {
                   "source":  "https://github.com"
